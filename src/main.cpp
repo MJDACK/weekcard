@@ -1,0 +1,1031 @@
+﻿#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <windowsx.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <objidl.h>
+#include <gdiplus.h>
+#include <shellapi.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "ics.h"
+#include "json.h"
+#include "model.h"
+#include "settings.h"
+
+#pragma comment(lib, "gdiplus.lib")
+#pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "comdlg32.lib")
+
+using namespace Gdiplus;
+
+// ---------------------------------------------------------------- 全局
+static const wchar_t* kClassName = L"WeekCardWnd";
+static const wchar_t* kTipClass = L"WeekCardTip";
+static const wchar_t* kFontFace = L"Microsoft YaHei UI";
+
+struct Category {
+    std::wstring key;
+    std::wstring label;
+    Color fill{255, 0xdb, 0xe7, 0xfb};
+    Color ink{255, 0x2b, 0x45, 0x70};
+    Color bar{255, 0x7a, 0xa2, 0xdd};
+};
+
+struct Theme {
+    Color card{255, 255, 255, 255};
+    Color bg{255, 0xf2, 0xf5, 0xfa};
+    Color ink{255, 0x24, 0x32, 0x47};
+    Color muted{255, 0x8b, 0x97, 0xa8};
+    Color line{255, 0xe7, 0xec, 0xf5};
+    Color border{255, 0xdf, 0xe6, 0xf1};
+    Color now{255, 0xe0, 0x48, 0x3b};
+    Color today{255, 0x2f, 0x6f, 0xd0};
+    std::vector<Category> cats;
+};
+
+static Theme g_theme;
+static Doc g_doc;
+static std::string g_dataPath;
+static int g_week = 0;
+static bool g_resizing = false;
+static bool g_topmost = false;
+static HWND g_hwnd = nullptr;
+static HWND g_tip = nullptr;
+
+static int g_hitCount = 0;
+struct HitRect { RECT r; int index; };
+static std::vector<HitRect> g_hits;
+
+struct Layout {
+    int W = 0, H = 0;
+    int pad = 14, gutter = 46, titleH = 30, headH = 40, gridTop = 0, gridH = 0;
+    float colW = 100, px = 1.3f;
+};
+static Layout g_layout;
+
+// 状态（窗口位置/尺寸等）
+struct State {
+    int x = 200, y = 60, w = 780, h = 1230;
+    bool wheel = true;
+    std::string exportPath;
+};
+static State g_state;
+
+// ---------------------------------------------------------------- 小工具
+static void initTheme() {
+    g_theme.cats.clear();
+    g_theme.cats.push_back({L"course", L"课程", Color(255, 0xdb, 0xe7, 0xfb),
+                            Color(255, 0x2b, 0x45, 0x70), Color(255, 0x7a, 0xa2, 0xdd)});
+    g_theme.cats.push_back({L"duty", L"值班", Color(255, 0xff, 0xe6, 0xcc),
+                            Color(255, 0x8a, 0x4b, 0x00), Color(255, 0xe3, 0x9a, 0x45)});
+    g_theme.cats.push_back({L"work", L"活动", Color(255, 0xf0, 0xdd, 0xff),
+                            Color(255, 0x5b, 0x2a, 0x86), Color(255, 0xa8, 0x6f, 0xd6)});
+}
+
+static const Category& catOf(const std::wstring& key) {
+    for (auto& c : g_theme.cats)
+        if (c.key == key) return c;
+    return g_theme.cats[0];
+}
+
+static std::wstring appDataPath(const wchar_t* name) {
+    wchar_t buf[MAX_PATH];
+    GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH);
+    std::wstring dir = std::wstring(buf) + L"\\WeekCardCpp";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir + L"\\" + name;
+}
+
+static std::string readAll(const std::string& path) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return "";
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    std::string s(n > 0 ? n : 0, '\0');
+    if (n > 0) fread(&s[0], 1, n, f);
+    fclose(f);
+    return s;
+}
+
+static void writeAll(const std::string& path, const std::string& data) {
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) return;
+    fwrite(data.data(), 1, data.size(), f);
+    fclose(f);
+}
+
+static void loadState() {
+    std::string wpath = toUtf8(appDataPath(L"state.json"));
+    std::string raw = readAll(wpath);
+    if (raw.empty()) return;
+    auto v = json::Parser::parse(raw);
+    if (!v || v->type != json::Type::Object) return;
+    g_state.x = (int)v->num("x", g_state.x);
+    g_state.y = (int)v->num("y", g_state.y);
+    g_state.w = (int)v->num("w", g_state.w);
+    g_state.h = (int)v->num("h", g_state.h);
+    g_state.wheel = v->flag("wheel_switch", true);
+    g_state.exportPath = v->str("export_path");
+    if (g_state.w < 420 || g_state.w > 4000) g_state.w = 780;
+    if (g_state.h < 560 || g_state.h > 4000) g_state.h = 1230;
+}
+
+static void saveState() {
+    std::string wpath = toUtf8(appDataPath(L"state.json"));
+    char buf[512];
+    snprintf(buf, sizeof(buf),
+             "{\"x\": %d, \"y\": %d, \"w\": %d, \"h\": %d, \"wheel_switch\": %s, "
+             "\"export_path\": \"\"}",
+             g_state.x, g_state.y, g_state.w, g_state.h, g_state.wheel ? "true" : "false");
+    std::string s = buf;
+    size_t pos = s.find("\"export_path\": \"\"");
+    if (pos != std::string::npos && !g_state.exportPath.empty()) {
+        std::string esc;
+        for (char c : g_state.exportPath) {
+            if (c == '\\') esc += "\\\\";
+            else if (c == '"') esc += "\\\"";
+            else esc += c;
+        }
+        s.replace(pos, strlen("\"export_path\": \"\""),
+                  "\"export_path\": \"" + esc + "\"");
+    }
+    writeAll(wpath, s);
+}
+
+// 自动启动
+static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+static const wchar_t* kRunName = L"WeekCardCpp";
+
+static bool autostartEnabled() {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_READ, &k) != ERROR_SUCCESS)
+        return false;
+    bool ok = RegQueryValueExW(k, kRunName, nullptr, nullptr, nullptr, nullptr) ==
+              ERROR_SUCCESS;
+    RegCloseKey(k);
+    return ok;
+}
+
+static std::wstring exePath() {
+    wchar_t buf[MAX_PATH];
+    GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    return buf;
+}
+
+static void setAutostart(bool on) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_WRITE, nullptr,
+                        &k, nullptr) != ERROR_SUCCESS)
+        return;
+    if (on) {
+        std::wstring cmd = L"\"" + exePath() + L"\" \"" + toWide(g_dataPath) + L"\"";
+        RegSetValueExW(k, kRunName, 0, REG_SZ, (const BYTE*)cmd.c_str(),
+                       (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+    } else {
+        RegDeleteValueW(k, kRunName);
+    }
+    RegCloseKey(k);
+}
+
+// ---------------------------------------------------------------- 绘制
+static void roundRect(Graphics& g, RectF r, float radius, const Color& fill,
+                      const Color& border, float borderW = 1.0f) {
+    GraphicsPath path;
+    float d = radius * 2;
+    path.AddArc(r.X, r.Y, d, d, 180, 90);
+    path.AddArc(r.X + r.Width - d, r.Y, d, d, 270, 90);
+    path.AddArc(r.X + r.Width - d, r.Y + r.Height - d, d, d, 0, 90);
+    path.AddArc(r.X, r.Y + r.Height - d, d, d, 90, 90);
+    path.CloseFigure();
+    SolidBrush b(fill);
+    g.FillPath(&b, &path);
+    if (borderW > 0) {
+        Pen p(border, borderW);
+        g.DrawPath(&p, &path);
+    }
+}
+
+struct TextBlock {
+    RectF box;
+};
+
+// 在给定宽度里量出换行后的高度
+static float measure(Graphics& g, const std::wstring& text, Font& font, float width) {
+    RectF layout(0, 0, width, 4000);
+    RectF out;
+    StringFormat fmt;
+    fmt.SetAlignment(StringAlignmentNear);
+    fmt.SetLineAlignment(StringAlignmentNear);
+    fmt.SetFormatFlags(StringFormatFlagsNoClip);
+    g.MeasureString(text.c_str(), (INT)text.size(), &font, layout, &fmt, &out);
+    return out.Height;
+}
+
+static void drawText(Graphics& g, const std::wstring& text, Font& font, const Color& color,
+                     RectF box) {
+    SolidBrush brush(color);
+    StringFormat fmt;
+    fmt.SetAlignment(StringAlignmentNear);
+    fmt.SetLineAlignment(StringAlignmentNear);
+    fmt.SetFormatFlags(StringFormatFlagsNoClip);
+    g.DrawString(text.c_str(), (INT)text.size(), &font, box, &fmt, &brush);
+}
+
+static void computeLayout(int W, int H, const Week& wk) {
+    Layout& L = g_layout;
+    L.W = W;
+    L.H = H;
+    L.pad = std::max(8, (int)std::lround(L.W * 0.018));
+    L.gutter = std::max(30, (int)std::lround(L.W * 0.060));
+    L.colW = (L.W - 2.0f * L.pad - L.gutter) / 7.0f;
+    L.titleH = std::max(22, (int)std::lround(L.H * 0.026));
+    L.headH = std::max(28, (int)std::lround(L.H * 0.034));
+    L.gridTop = L.pad + L.titleH + L.headH;
+    L.gridH = L.H - L.gridTop - (int)(L.pad * 0.8f);
+    int span = (wk.dayEnd - wk.dayStart) * 60;
+    L.px = span > 0 ? (float)L.gridH / span : 1.0f;
+}
+
+static void renderWidget(Graphics& g, int W, int H) {
+
+        const Week* wk = nullptr;
+        if (!g_doc.weeks.empty()) {
+            int idx = std::max(0, std::min(g_week, (int)g_doc.weeks.size() - 1));
+            wk = &g_doc.weeks[idx];
+        }
+
+        SolidBrush bg(g_theme.bg);
+        g.FillRectangle(&bg, 0, 0, W, H);
+        if (!wk) {
+            Font f(kFontFace, 14.0f, FontStyleRegular, UnitPixel);
+            drawText(g, L"没有可显示的数据", f, g_theme.muted,
+                     RectF(20, H / 2.0f, W - 40, 40));
+            return;
+        }
+
+        computeLayout(W, H, *wk);
+        const Layout& L = g_layout;
+
+        roundRect(g, RectF((float)L.pad - 6, (float)L.pad - 6, (float)W - 2 * L.pad + 12,
+                           (float)H - 2 * L.pad + 12),
+                  14.0f, g_theme.card, g_theme.border, 1.0f);
+
+        int y, m, d;
+        int startDays = 0;
+        if (parseDate(wk->start, y, m, d)) startDays = dateToDays(y, m, d);
+
+        // 标题
+        {
+            std::wstring head = wk->label + L" · " + dateLabel(wk->start) + L" – " +
+                                dateLabel(daysToDate(startDays + 6));
+            int fs = std::max(11, (int)std::lround(W * 0.023));
+            Font f(kFontFace, (float)fs, FontStyleBold, UnitPixel);
+            drawText(g, head, f, g_theme.ink,
+                     RectF((float)L.pad + 2, (float)L.pad + 1, (float)W * 0.62f,
+                           (float)L.titleH));
+        }
+        if (!g_doc.owner.empty()) {
+            int fs = std::max(8, (int)std::lround(W * 0.015));
+            Font f(kFontFace, (float)fs, FontStyleRegular, UnitPixel);
+            RectF box(0, (float)L.pad + 4, (float)W - L.pad - 2,
+                      (float)L.titleH);
+            StringFormat fmt;
+            fmt.SetAlignment(StringAlignmentFar);
+            SolidBrush br(g_theme.muted);
+            g.DrawString(g_doc.owner.c_str(), (INT)g_doc.owner.size(), &f, box, &fmt, &br);
+        }
+
+        // 今天
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        int todayDays = dateToDays(st.wYear, st.wMonth, st.wDay);
+        int todayIdx = todayDays - startDays;
+        if (todayIdx < 0 || todayIdx > 6) todayIdx = -1;
+
+        static const wchar_t* kDays[7] = {L"周一", L"周二", L"周三", L"周四",
+                                          L"周五", L"周六", L"周日"};
+        int dayFs = std::max(9, std::min((int)std::lround(L.colW * 0.17), 22));
+        int dateFs = std::max(7, std::min((int)std::lround(L.colW * 0.12), 16));
+        for (int i = 0; i < 7; i++) {
+            float cx = L.pad + L.gutter + i * L.colW;
+            Font fd(kFontFace, (float)dayFs, FontStyleBold, UnitPixel);
+            StringFormat c;
+            c.SetAlignment(StringAlignmentCenter);
+            SolidBrush br(i == todayIdx ? g_theme.today : g_theme.ink);
+            g.DrawString(kDays[i], 3, &fd, RectF(cx, (float)L.gridTop - L.headH + 4,
+                                                 L.colW, (float)L.headH * 0.55f), &c, &br);
+
+            std::wstring dt = toWide(daysToDate(startDays + i, false));
+            Font fdt(kFontFace, (float)dateFs, FontStyleRegular, UnitPixel);
+            SolidBrush br2(g_theme.muted);
+            g.DrawString(dt.c_str(), (INT)dt.size(), &fdt,
+                         RectF(cx, (float)L.gridTop - L.headH * 0.45f, L.colW,
+                               (float)L.headH * 0.45f), &c, &br2);
+        }
+
+        // 网格
+        int hourFs = std::max(6, std::min((int)std::lround(L.gutter * 0.28), 14));
+        for (int hh = wk->dayStart; hh <= wk->dayEnd; hh++) {
+            float gy = L.gridTop + (hh - wk->dayStart) * 60 * L.px;
+            Pen p(g_theme.line, 1.0f);
+            p.SetDashStyle(DashStyleDot);
+            g.DrawLine(&p, (float)L.pad + 2, gy, (float)W - L.pad - 2, gy);
+
+            wchar_t buf[8];
+            swprintf_s(buf, L"%02d", hh);
+            Font fh(kFontFace, (float)hourFs, FontStyleRegular, UnitPixel);
+            StringFormat r;
+            r.SetAlignment(StringAlignmentFar);
+            SolidBrush br(g_theme.muted);
+            g.DrawString(buf, 2, &fh,
+                         RectF((float)L.pad, gy - hourFs - 2, (float)L.gutter - 8,
+                               (float)hourFs + 4), &r, &br);
+        }
+        for (int i = 0; i <= 7; i++) {
+            float x = L.pad + L.gutter + i * L.colW;
+            Pen p(g_theme.line, 1.0f);
+            g.DrawLine(&p, x, (float)L.gridTop, x, (float)L.gridTop + L.gridH);
+        }
+
+        // 事件块
+        Lanes lanes = computeLanes(wk->events);
+        g_hits.clear();
+        int h0 = wk->dayStart;
+        for (size_t i = 0; i < wk->events.size(); i++) {
+            const Event& e = wk->events[i];
+            const Category& cat = catOf(e.category);
+            auto lane = lanes.lanes[i];
+            float cellW = (L.colW - 6) / lane.second;
+            float x1 = L.pad + L.gutter + e.day * L.colW + 3 + lane.first * cellW;
+            float x2 = x1 + cellW - 3;
+            float y1 = L.gridTop + (parseHM(e.start) - h0 * 60) * L.px;
+            float y2 = L.gridTop + (parseHM(e.end) - h0 * 60) * L.px - 2;
+            if (y2 - y1 < 8) y2 = y1 + 8;
+
+            roundRect(g, RectF(x1, y1, x2 - x1, y2 - y1), std::max(4.0f, (x2 - x1) * 0.06f),
+                      cat.fill, Color(0, 0, 0, 0), 0.0f);
+            SolidBrush barBr(cat.bar);
+            float barW = std::max(3.0f, std::min(5.0f, (x2 - x1) * 0.045f));
+            g.FillRectangle(&barBr, x1, y1 + 4, barW, (y2 - y1) - 8);
+
+            if (!g_resizing) {
+                float innerX = x1 + barW + 3;
+                float availW = x2 - innerX - 3;
+                float availH = (y2 - y1) - 8;
+
+                int fs = std::max(8, (int)std::lround((x2 - x1) * 0.155));
+                fs = std::min(fs, std::max(8, (int)std::lround(availH * 0.45)));
+                Font* font = new Font(kFontFace, (float)fs, FontStyleBold, UnitPixel);
+                float hgt = measure(g, e.title, *font, availW);
+                while (fs > 7 && hgt > availH * 0.60f) {
+                    delete font;
+                    fs--;
+                    font = new Font(kFontFace, (float)fs, FontStyleBold, UnitPixel);
+                    hgt = measure(g, e.title, *font, availW);
+                }
+                drawText(g, e.title, *font, cat.ink, RectF(innerX, y1 + 4, availW, hgt + 4));
+
+                std::wstring meta = e.start + L"–" + e.end;
+                if (!e.place.empty() && availW >= 78) meta += L" " + e.place;
+                else if (availW < 50) meta = L"";
+                if (!meta.empty()) {
+                    int ms = std::max(6, (int)std::lround(fs * 0.8));
+                    Font mf(kFontFace, (float)ms, FontStyleRegular, UnitPixel);
+                    float mh = measure(g, meta, mf, availW);
+                    if (hgt + mh + 8 <= availH)
+                        drawText(g, meta, mf, cat.ink,
+                                 RectF(innerX, y1 + 4 + hgt, availW, mh + 2));
+                }
+                delete font;
+            }
+
+            if (lanes.conflict[i]) {
+                Pen p(g_theme.now, 2.0f);
+                g.DrawRectangle(&p, x1, y1, x2 - x1, y2 - y1);
+            }
+
+            HitRect hr;
+            hr.r = {(LONG)x1, (LONG)y1, (LONG)x2, (LONG)y2};
+            hr.index = (int)i;
+            g_hits.push_back(hr);
+        }
+
+        // 当前时间线
+        int nowMin = st.wHour * 60 + st.wMinute;
+        if (st.wHour >= wk->dayStart && st.wHour < wk->dayEnd) {
+            float ny = L.gridTop + (nowMin - h0 * 60) * L.px;
+            Pen p(g_theme.now, 2.0f);
+            g.DrawLine(&p, (float)L.pad + L.gutter, ny, (float)W - L.pad - 2, ny);
+            if (todayIdx >= 0) {
+                float cx = L.pad + L.gutter + todayIdx * L.colW + 3;
+                SolidBrush b(g_theme.now);
+                g.FillEllipse(&b, cx - 3.0f, ny - 3.0f, 6.0f, 6.0f);
+            }
+        }
+
+        // 角上的拖拽标记
+        {
+            Pen p(g_theme.line, 2.0f);
+            float k = 10;
+            g.DrawLine(&p, 5.0f, 5 + k, 5 + k, 5 + k);
+            g.DrawLine(&p, 5 + k, 5.0f, 5 + k, 5 + k);
+            g.DrawLine(&p, W - 5.0f, 5 + k, W - 5 - k, 5 + k);
+            g.DrawLine(&p, W - 5 - k, 5.0f, W - 5 - k, 5 + k);
+            g.DrawLine(&p, 5.0f, H - 5 - k, 5 + k, H - 5 - k);
+            g.DrawLine(&p, 5 + k, H - 5.0f, 5 + k, H - 5 - k);
+            g.DrawLine(&p, W - 5.0f, H - 5 - k, W - 5 - k, H - 5 - k);
+            g.DrawLine(&p, W - 5 - k, H - 5.0f, W - 5 - k, H - 5 - k);
+        }
+
+        // 底部提示
+        {
+            wchar_t tipBuf[128] = L"";
+            if (lanes.count > 0)
+                swprintf_s(tipBuf, L"⚠ %d 个事件时间冲突", lanes.count);
+            if (g_doc.weeks.size() > 1) {
+                wchar_t add[64];
+                swprintf_s(add, L"%s%d/%d 周", tipBuf[0] ? L"    " : L"",
+                           g_week + 1, (int)g_doc.weeks.size());
+                wcscat_s(tipBuf, add);
+            }
+            if (tipBuf[0]) {
+                Font f(kFontFace, (float)std::max(7, (int)std::lround(W * 0.012)),
+                       FontStyleRegular, UnitPixel);
+                StringFormat fmt;
+                fmt.SetAlignment(StringAlignmentFar);
+                SolidBrush br(lanes.count > 0 ? g_theme.now : g_theme.muted);
+                g.DrawString(tipBuf, (INT)wcslen(tipBuf), &f,
+                             RectF((float)L.pad, (float)H - L.pad - 6,
+                                   (float)W - 2 * L.pad - 2, 18), &fmt, &br);
+            }
+        }
+}
+
+static void paint(HWND hwnd) {
+    PAINTSTRUCT ps;
+    HDC hdc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int W = rc.right, H = rc.bottom;
+    if (W <= 0 || H <= 0) {
+        EndPaint(hwnd, &ps);
+        return;
+    }
+    HDC mem = CreateCompatibleDC(hdc);
+    HBITMAP bmp = CreateCompatibleBitmap(hdc, W, H);
+    HBITMAP old = (HBITMAP)SelectObject(mem, bmp);
+    {
+        Graphics g(mem);
+        renderWidget(g, W, H);
+    }
+    BitBlt(hdc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(hwnd, &ps);
+}
+// ---------------------------------------------------------------- 提示卡
+static std::wstring g_tipTitle, g_tipBody;
+static int g_tipIndex = -1;
+
+static void paintTip(HWND hwnd) {
+    PAINTSTRUCT ps;
+    HDC hdc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    HDC mem = CreateCompatibleDC(hdc);
+    HBITMAP bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
+    HBITMAP old = (HBITMAP)SelectObject(mem, bmp);
+    {
+        Graphics g(mem);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+        SolidBrush bg(Color(255, 255, 255, 255));
+        g.FillRectangle(&bg, 0, 0, rc.right, rc.bottom);
+        Pen border(g_theme.border, 1.0f);
+        g.DrawRectangle(&border, 0, 0, rc.right - 1, rc.bottom - 1);
+
+        float pad = 14.0f;
+        Font ft(kFontFace, 19.0f, FontStyleBold, UnitPixel);
+        Font fb(kFontFace, 14.0f, FontStyleRegular, UnitPixel);
+        drawText(g, g_tipTitle, ft, g_theme.ink, RectF(pad, 9, rc.right - 2 * pad, 26));
+        drawText(g, g_tipBody, fb, Color(255, 0x4b, 0x5a, 0x72),
+                 RectF(pad, 38, rc.right - 2 * pad, rc.bottom - 44));
+    }
+    BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(hwnd, &ps);
+}
+
+static void showTip(const Event& e, const Week& wk, int startDays, POINT pt) {
+    static const wchar_t* kDays[7] = {L"周一", L"周二", L"周三", L"周四",
+                                      L"周五", L"周六", L"周日"};
+    int y, m, d;
+    parseDate(wk.start, y, m, d);
+    std::string dateU8 = daysToDate(startDays + e.day, false);
+    std::wstring date = toWide(dateU8);
+
+    wchar_t buf[256];
+    swprintf_s(buf, L"%s %s  %s – %s", date.c_str(), kDays[e.day], e.start.c_str(),
+               e.end.c_str());
+    std::wstring body = buf;
+    if (!e.place.empty()) body += L"\n" + e.place;
+    std::wstring meta = catOf(e.category).label;
+    if (!wk.label.empty()) meta += L" · " + wk.label;
+    if (!meta.empty()) body += L"\n" + meta;
+
+    g_tipTitle = e.title;
+    g_tipBody = body;
+
+    HDC hdc = GetDC(nullptr);
+    {
+        Graphics g(hdc);
+        Font ft(kFontFace, 19.0f, FontStyleBold, UnitPixel);
+        Font fb(kFontFace, 14.0f, FontStyleRegular, UnitPixel);
+        StringFormat nw;
+        nw.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsNoClip);
+
+        auto lineW = [&](const std::wstring& s, Font& f) {
+            RectF box(0, 0, 2000, 200), out;
+            g.MeasureString(s.c_str(), (INT)s.size(), &f, box, &nw, &out);
+            return out.Width;
+        };
+        auto lineH = [&](const std::wstring& s, Font& f) {
+            RectF box(0, 0, 2000, 200), out;
+            g.MeasureString(s.c_str(), (INT)s.size(), &f, box, &nw, &out);
+            return out.Height;
+        };
+
+        float tw = lineW(g_tipTitle, ft);
+        float th = lineH(g_tipTitle, ft);
+        size_t pos = 0;
+        while (pos <= g_tipBody.size()) {
+            size_t nl = g_tipBody.find(L'\n', pos);
+            std::wstring ln = g_tipBody.substr(
+                pos, nl == std::wstring::npos ? std::wstring::npos : nl - pos);
+            tw = std::max(tw, lineW(ln, fb));
+            th += lineH(ln, fb) + 2;
+            if (nl == std::wstring::npos) break;
+            pos = nl + 1;
+        }
+
+        int w = (int)std::ceil(tw) + 30;
+        int h = (int)std::ceil(th) + 24;
+        w = std::max(160, std::min(w, 520));
+
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        int px = pt.x + 18, py = pt.y + 16;
+        if (px + w > vx + vw) px = pt.x - w - 12;
+        if (py + h > vy + vh) py = pt.y - h - 12;
+        px = std::max(vx, px);
+        py = std::max(vy, py);
+
+        ReleaseDC(nullptr, hdc);
+        SetWindowPos(g_tip, HWND_TOPMOST, px, py, w, h,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        InvalidateRect(g_tip, nullptr, TRUE);
+    }
+}
+
+static void hideTip() {
+    if (g_tip && IsWindowVisible(g_tip)) ShowWindow(g_tip, SW_HIDE);
+    g_tipIndex = -1;
+}
+
+// ---------------------------------------------------------------- 导出
+static int getEncoderClsid(const WCHAR* format, CLSID* pClsid) {
+    UINT num = 0, size = 0;
+    GetImageEncodersSize(&num, &size);
+    if (size == 0) return -1;
+    std::vector<BYTE> buf(size);
+    ImageCodecInfo* codecs = (ImageCodecInfo*)&buf[0];
+    GetImageEncoders(num, size, codecs);
+    for (UINT i = 0; i < num; i++) {
+        if (wcscmp(codecs[i].MimeType, format) == 0) {
+            *pClsid = codecs[i].Clsid;
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+bool weekcard_export_png(const std::wstring& path) {
+    if (!g_hwnd) return false;
+    RECT rc;
+    GetClientRect(g_hwnd, &rc);
+    int W = rc.right, H = rc.bottom;
+    if (W <= 0 || H <= 0) return false;
+
+    Bitmap bmp(W, H, PixelFormat32bppARGB);
+    Graphics g(&bmp);
+    renderWidget(g, W, H);
+
+    CLSID clsid;
+    if (getEncoderClsid(L"image/png", &clsid) < 0) return false;
+    return bmp.Save(path.c_str(), &clsid, nullptr) == Ok;
+}
+
+// ---------------------------------------------------------------- 窗口过程
+static const int ID_MENU_SETTINGS = 100;
+static const int ID_MENU_EXPORT = 101;
+static const int ID_MENU_PREV = 102;
+static const int ID_MENU_NEXT = 103;
+static const int ID_MENU_TODAY = 104;
+static const int ID_MENU_RELOAD = 105;
+static const int ID_MENU_TOPMOST = 106;
+static const int ID_MENU_RESET = 107;
+static const int ID_MENU_QUIT = 108;
+
+enum Zone { Z_NONE, Z_N, Z_S, Z_E, Z_W, Z_NW, Z_NE, Z_SW, Z_SE };
+
+static Zone zoneAt(int x, int y) {
+    const int E = 7, C = 18;
+    int W = g_layout.W, H = g_layout.H;
+    bool l = x <= E, r = x >= W - E, t = y <= E, b = y >= H - E;
+    bool cl = x <= C, cr = x >= W - C, ct = y <= C, cb = y >= H - C;
+    if (ct && cl) return Z_NW;
+    if (ct && cr) return Z_NE;
+    if (cb && cl) return Z_SW;
+    if (cb && cr) return Z_SE;
+    if (t) return Z_N;
+    if (b) return Z_S;
+    if (l) return Z_W;
+    if (r) return Z_E;
+    return Z_NONE;
+}
+
+static LPCTSTR cursorFor(Zone z) {
+    switch (z) {
+        case Z_NW: case Z_SE: return IDC_SIZENWSE;
+        case Z_NE: case Z_SW: return IDC_SIZENESW;
+        case Z_N: case Z_S: return IDC_SIZENS;
+        case Z_E: case Z_W: return IDC_SIZEWE;
+        default: return IDC_ARROW;
+    }
+}
+
+static bool g_dragging = false, g_moving = false;
+static Zone g_zone = Z_NONE;
+static POINT g_dragOrigin;
+static RECT g_dragRect;
+
+static void switchWeek(int delta) {
+    if (g_doc.weeks.empty()) return;
+    int n = (int)g_doc.weeks.size();
+    g_week = ((g_week + delta) % n + n) % n;
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void reloadDoc() {
+    Doc d = loadDoc(g_dataPath);
+    if (!d.weeks.empty()) {
+        g_doc = d;
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        g_week = weekIndexOf(g_doc, dateToDays(st.wYear, st.wMonth, st.wDay));
+    }
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void showMenu(HWND hwnd, POINT pt) {
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, ID_MENU_SETTINGS, L"设置…");
+    AppendMenuW(m, MF_STRING, ID_MENU_EXPORT, L"导出图片…");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, ID_MENU_PREV, L"上一周");
+    AppendMenuW(m, MF_STRING, ID_MENU_NEXT, L"下一周");
+    AppendMenuW(m, MF_STRING, ID_MENU_TODAY, L"回到本周");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, ID_MENU_RELOAD, L"重新加载数据");
+    AppendMenuW(m, MF_STRING | (g_topmost ? MF_CHECKED : 0), ID_MENU_TOPMOST, L"置顶");
+    AppendMenuW(m, MF_STRING, ID_MENU_RESET, L"重置大小");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, ID_MENU_QUIT, L"关闭");
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd,
+                             nullptr);
+    DestroyMenu(m);
+
+    switch (cmd) {
+        case ID_MENU_SETTINGS:
+            openSettingsDialog(hwnd, g_dataPath, g_week, g_state.wheel, g_state.exportPath);
+            saveState();
+            reloadDoc();
+            break;
+        case ID_MENU_EXPORT: {
+            wchar_t path[MAX_PATH] = L"课表.png";
+            OPENFILENAMEW ofn = {};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = hwnd;
+            ofn.lpstrFilter = L"PNG 图片\0*.png\0";
+            ofn.lpstrFile = path;
+            ofn.nMaxFile = MAX_PATH;
+            ofn.lpstrDefExt = L"png";
+            ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+            if (GetSaveFileNameW(&ofn)) {
+                if (weekcard_export_png(path)) {
+                    g_state.exportPath = toUtf8(path);
+                    saveState();
+                    MessageBoxW(hwnd, L"已导出", L"周表", MB_ICONINFORMATION);
+                } else {
+                    MessageBoxW(hwnd, L"导出失败", L"周表", MB_ICONERROR);
+                }
+            }
+            break;
+        }
+        case ID_MENU_PREV: switchWeek(-1); break;
+        case ID_MENU_NEXT: switchWeek(1); break;
+        case ID_MENU_TODAY: {
+            SYSTEMTIME st;
+            GetLocalTime(&st);
+            g_week = weekIndexOf(g_doc, dateToDays(st.wYear, st.wMonth, st.wDay));
+            InvalidateRect(hwnd, nullptr, FALSE);
+            break;
+        }
+        case ID_MENU_RELOAD: reloadDoc(); break;
+        case ID_MENU_TOPMOST:
+            g_topmost = !g_topmost;
+            SetWindowPos(hwnd, g_topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE);
+            break;
+        case ID_MENU_RESET:
+            g_state.w = 780;
+            g_state.h = 1230;
+            SetWindowPos(hwnd, nullptr, g_state.x, g_state.y, g_state.w, g_state.h,
+                         SWP_NOZORDER);
+            saveState();
+            break;
+        case ID_MENU_QUIT: DestroyWindow(hwnd); break;
+    }
+}
+
+static LRESULT CALLBACK TipProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_PAINT) {
+        paintTip(h);
+        return 0;
+    }
+    if (m == WM_ERASEBKGND) return 1;
+    return DefWindowProcW(h, m, w, l);
+}
+
+LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_PAINT:
+            paint(hwnd);
+            return 0;
+
+        case WM_ERASEBKGND:
+            return 1;
+
+        case WM_TIMER:
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+
+        case WM_MOUSEMOVE: {
+            int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            if (g_dragging) {
+                POINT cur;
+                GetCursorPos(&cur);
+                int dx = cur.x - g_dragOrigin.x, dy = cur.y - g_dragOrigin.y;
+                int nx = g_dragRect.left, ny = g_dragRect.top;
+                int nw = g_dragRect.right - g_dragRect.left;
+                int nh = g_dragRect.bottom - g_dragRect.top;
+                bool e = g_zone == Z_E || g_zone == Z_NE || g_zone == Z_SE;
+                bool w = g_zone == Z_W || g_zone == Z_NW || g_zone == Z_SW;
+                bool n = g_zone == Z_N || g_zone == Z_NE || g_zone == Z_NW;
+                bool s = g_zone == Z_S || g_zone == Z_SE || g_zone == Z_SW;
+                if (e) nw = std::max(420, nw + dx);
+                if (s) nh = std::max(560, nh + dy);
+                if (w) { int nw2 = std::max(420, nw - dx); nx += nw - nw2; nw = nw2; }
+                if (n) { int nh2 = std::max(560, nh - dy); ny += nh - nh2; nh = nh2; }
+                SetWindowPos(hwnd, nullptr, nx, ny, nw, nh,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+                return 0;
+            }
+            if (g_moving) {
+                POINT cur;
+                GetCursorPos(&cur);
+                SetWindowPos(hwnd, nullptr, g_dragRect.left + cur.x - g_dragOrigin.x,
+                             g_dragRect.top + cur.y - g_dragOrigin.y, 0, 0,
+                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                return 0;
+            }
+
+            Zone z = zoneAt(x, y);
+            SetCursor(LoadCursor(nullptr, cursorFor(z)));
+
+            int hit = -1;
+            for (auto& h : g_hits)
+                if (x >= h.r.left && x <= h.r.right && y >= h.r.top && y <= h.r.bottom) {
+                    hit = h.index;
+                    break;
+                }
+            if (hit >= 0 && !g_resizing && !g_doc.weeks.empty()) {
+                if (hit != g_tipIndex) {
+                    POINT pt;
+                    GetCursorPos(&pt);
+                    int idx = std::max(0, std::min(g_week, (int)g_doc.weeks.size() - 1));
+                    const Week& wk = g_doc.weeks[idx];
+                    int y2, m2, d2;
+                    int startDays = parseDate(wk.start, y2, m2, d2)
+                                        ? dateToDays(y2, m2, d2)
+                                        : 0;
+                    if (hit < (int)wk.events.size()) {
+                        showTip(wk.events[hit], wk, startDays, pt);
+                        g_tipIndex = hit;
+                    }
+                }
+            } else {
+                hideTip();
+            }
+            return 0;
+        }
+
+        case WM_LBUTTONDOWN: {
+            int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            Zone z = zoneAt(x, y);
+            GetCursorPos(&g_dragOrigin);
+            GetWindowRect(hwnd, &g_dragRect);
+            if (z != Z_NONE) {
+                g_dragging = true;
+                g_resizing = true;
+                g_zone = z;
+            } else {
+                g_moving = true;
+            }
+            SetCapture(hwnd);
+            return 0;
+        }
+
+        case WM_LBUTTONUP:
+            if (g_dragging || g_moving) {
+                ReleaseCapture();
+                g_dragging = g_moving = false;
+                g_resizing = false;
+                RECT rc;
+                GetWindowRect(hwnd, &rc);
+                g_state.x = rc.left;
+                g_state.y = rc.top;
+                g_state.w = rc.right - rc.left;
+                g_state.h = rc.bottom - rc.top;
+                saveState();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+
+        case WM_MOUSEWHEEL:
+            if (g_state.wheel) {
+                int delta = GET_WHEEL_DELTA_WPARAM(wp);
+                switchWeek(delta > 0 ? -1 : 1);
+            }
+            return 0;
+
+        case WM_RBUTTONUP: {
+            POINT pt;
+            GetCursorPos(&pt);
+            showMenu(hwnd, pt);
+            return 0;
+        }
+
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+// ---------------------------------------------------------------- 入口
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+    std::string dataArg;
+    if (__argc > 1) dataArg = toUtf8(__wargv[1]);
+    g_dataPath = dataArg.empty() ? "data.json" : dataArg;
+
+    wchar_t exePathBuf[MAX_PATH];
+    GetModuleFileNameW(nullptr, exePathBuf, MAX_PATH);
+    std::wstring dir(exePathBuf);
+    size_t slash = dir.find_last_of(L'\\');
+    if (slash != std::wstring::npos) dir = dir.substr(0, slash);
+    if (dataArg.empty()) {
+        std::string p = toUtf8(dir) + "\\data.json";
+        FILE* f = fopen(p.c_str(), "rb");
+        if (f) {
+            fclose(f);
+            g_dataPath = p;
+        } else {
+            std::string ex = toUtf8(dir) + "\\data.example.json";
+            FILE* f2 = fopen(ex.c_str(), "rb");
+            if (f2) {
+                fclose(f2);
+                g_dataPath = ex;
+            }
+        }
+    }
+
+    char mutexName[128];
+    snprintf(mutexName, sizeof(mutexName), "Local\\WeekCardCpp_%08x",
+             (unsigned)std::hash<std::string>{}(g_dataPath) & 0xFFFFFFFFu);
+    HANDLE mutex = CreateMutexA(nullptr, FALSE, mutexName);
+    if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+    GdiplusStartupInput gsi;
+    ULONG_PTR token = 0;
+    GdiplusStartup(&token, &gsi, nullptr);
+    InitCommonControls();
+    initTheme();
+    loadState();
+
+    g_doc = loadDoc(g_dataPath);
+    {
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        g_week = weekIndexOf(g_doc, dateToDays(st.wYear, st.wMonth, st.wDay));
+    }
+
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.lpszClassName = kClassName;
+    RegisterClassExW(&wc);
+
+    WNDCLASSEXW tc = {};
+    tc.cbSize = sizeof(tc);
+    tc.lpfnWndProc = TipProc;
+    tc.hInstance = inst;
+    tc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    tc.lpszClassName = kTipClass;
+    RegisterClassExW(&tc);
+
+    g_tip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                            kTipClass, L"", WS_POPUP, 0, 0, 300, 100, nullptr, nullptr,
+                            inst, nullptr);
+
+    g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kClassName, L"周表", WS_POPUP, g_state.x,
+                             g_state.y, g_state.w, g_state.h, nullptr, nullptr, inst,
+                             nullptr);
+
+    {
+        RECT rc;
+        GetWindowRect(g_hwnd, &rc);
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        int w = std::min((int)(rc.right - rc.left), vw);
+        int h = std::min((int)(rc.bottom - rc.top), vh);
+        int x = std::max(vx, std::min((int)rc.left, vx + vw - w));
+        int y = std::max(vy, std::min((int)rc.top, vy + vh - h));
+        SetWindowPos(g_hwnd, nullptr, x, y, w, h, SWP_NOZORDER);
+    }
+
+    // 调试：--week N 指定显示第几周（从 0 开始）
+    for (int i = 2; i + 1 < __argc; i++) {
+        if (wcscmp(__wargv[i], L"--week") == 0) {
+            int n = _wtoi(__wargv[i + 1]);
+            if (n >= 0 && n < (int)g_doc.weeks.size()) g_week = n;
+        }
+    }
+
+    ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
+    SetTimer(g_hwnd, 1, 60000, nullptr);
+
+    if (__argc > 2 && wcscmp(__wargv[2], L"--settings") == 0) {        openSettingsDialog(g_hwnd, g_dataPath, g_week, g_state.wheel, g_state.exportPath);
+        reloadDoc();
+    }
+
+    // 命令行导出：WeekCard.exe data.json --export out.png
+    if (__argc > 2 && wcscmp(__wargv[2], L"--export") == 0) {
+        std::wstring out = __argc > 3 ? __wargv[3] : L"export.png";
+        bool ok = weekcard_export_png(out);
+        GdiplusShutdown(token);
+        return ok ? 0 : 1;
+    }
+
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    GdiplusShutdown(token);
+    return 0;
+}
+// WeekCard（C++ / Win32 + GDI+）—— 桌面周表挂件
+// 单一 exe，无运行时依赖；窗口、绘制、数据、导入导出都在这里和几个小文件里。
+

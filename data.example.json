@@ -1,0 +1,45 @@
+{
+  "owner": "",
+  "theme": {
+    "categories": {
+      "course": { "label": "课程", "fill": "#dbe7fb", "ink": "#2b4570", "bar": "#7aa2dd" },
+      "duty":   { "label": "值班", "fill": "#ffe6cc", "ink": "#8a4b00", "bar": "#e39a45" },
+      "work":   { "label": "活动", "fill": "#f0ddff", "ink": "#5b2a86", "bar": "#a86fd6" }
+    }
+  },
+  "weeks": [
+    {
+      "label": "示例第1周",
+      "start": "2026-03-02",
+      "day_start": 8,
+      "day_end": 22,
+      "events": [
+        { "day": 0, "title": "高等数学", "start": "08:30", "end": "10:05", "place": "教1-101", "category": "course" },
+        { "day": 0, "title": "大学英语", "start": "10:20", "end": "11:55", "place": "教1-102", "category": "course" },
+        { "day": 0, "title": "线性代数", "start": "14:00", "end": "15:35", "place": "教2-201", "category": "course" },
+        { "day": 1, "title": "大学物理", "start": "08:30", "end": "10:05", "place": "教2-203", "category": "course" },
+        { "day": 1, "title": "值班", "start": "13:00", "end": "15:40", "place": "办公室 A", "category": "duty" },
+        { "day": 1, "title": "实验课", "start": "14:00", "end": "17:00", "place": "实验楼 5", "category": "course" },
+        { "day": 2, "title": "程序设计", "start": "10:20", "end": "11:55", "place": "机房 3", "category": "course" },
+        { "day": 2, "title": "社团例会", "start": "18:30", "end": "20:00", "place": "活动室", "category": "work" },
+        { "day": 3, "title": "体育", "start": "08:30", "end": "10:05", "place": "体育馆", "category": "course" },
+        { "day": 3, "title": "志愿活动", "start": "14:00", "end": "17:00", "place": "集合点", "category": "work" },
+        { "day": 4, "title": "大学英语", "start": "10:20", "end": "11:55", "place": "教1-102", "category": "course" }
+      ]
+    },
+    {
+      "label": "示例第2周",
+      "start": "2026-03-09",
+      "day_start": 8,
+      "day_end": 22,
+      "events": [
+        { "day": 0, "title": "高等数学", "start": "08:30", "end": "10:05", "place": "教1-101", "category": "course" },
+        { "day": 0, "title": "大学英语", "start": "10:20", "end": "11:55", "place": "教1-102", "category": "course" },
+        { "day": 1, "title": "大学物理", "start": "08:30", "end": "10:05", "place": "教2-203", "category": "course" },
+        { "day": 2, "title": "程序设计", "start": "10:20", "end": "11:55", "place": "机房 3", "category": "course" },
+        { "day": 3, "title": "体育", "start": "08:30", "end": "10:05", "place": "体育馆", "category": "course" },
+        { "day": 4, "title": "大学英语", "start": "10:20", "end": "11:55", "place": "教1-102", "category": "course" }
+      ]
+    }
+  ]
+}

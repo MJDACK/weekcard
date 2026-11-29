@@ -1,0 +1,14 @@
+﻿# 个人数据
+data.json
+my-*.json
+*.local.json
+
+# 构建产物
+*.exe
+*.o
+*.obj
+build/
+
+# 编辑器
+.vscode/
+.idea/
