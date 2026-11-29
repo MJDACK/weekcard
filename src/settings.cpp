@@ -223,7 +223,12 @@ void runModalEditor(HWND parent, Event& ev, bool& ok) {
     wc.lpszClassName = kEditorCls;
     RegisterClassExW(&wc);
 
-    HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    UINT dpi2 = GetDpiForWindow(parent);
+    if (dpi2 == 0) dpi2 = 96;
+    HFONT font = CreateFontW(-(int)(14.0 * dpi2 / 96.0 + 0.5), 0, 0, 0, FW_NORMAL, 0,
+                             0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
+                             kFontFace);
     RECT pr;
     GetWindowRect(parent, &pr);
     int W = 360, H = 300;
@@ -289,7 +294,10 @@ LRESULT CALLBACK SettingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     Ctx* c = g_ctx;
     switch (m) {
         case WM_CREATE: {
-            c->font = CreateFontW(-14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+            UINT dpi = GetDpiForWindow(h);
+            if (dpi == 0) dpi = 96;
+            int fs = std::max(13, (int)(14.0 * dpi / 96.0 + 0.5));
+            c->font = CreateFontW(-fs, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                   CLEARTYPE_QUALITY, DEFAULT_PITCH, kFontFace);
             HFONT f = c->font;
