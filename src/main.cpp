@@ -1,4 +1,4 @@
-﻿#define WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
@@ -898,11 +898,11 @@ static void showMenu(HWND hwnd, POINT pt) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, ID_MENU_SETTINGS, L"设置…");
     HMENU sub = CreatePopupMenu();
-    AppendMenuW(sub, MF_STRING, ID_MENU_EXPORT, L"当前窗口");
-    AppendMenuW(sub, MF_STRING, ID_MENU_EXPORT + 1, L"1:1 方图 1440×1440");
-    AppendMenuW(sub, MF_STRING, ID_MENU_EXPORT + 2, L"4:5 竖图 1200×1500");
-    AppendMenuW(sub, MF_STRING, ID_MENU_EXPORT + 3, L"9:16 竖图 1080×1920");
-    AppendMenuW(sub, MF_STRING, ID_MENU_EXPORT + 4, L"16:9 横图 1920×1080");
+    AppendMenuW(sub, MF_STRING, 120, L"当前窗口");
+    AppendMenuW(sub, MF_STRING, 121, L"1:1 方图 1440×1440");
+    AppendMenuW(sub, MF_STRING, 122, L"4:5 竖图 1200×1500");
+    AppendMenuW(sub, MF_STRING, 123, L"9:16 竖图 1080×1920");
+    AppendMenuW(sub, MF_STRING, 124, L"16:9 横图 1920×1080");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, L"导出图片");
     AppendMenuW(m, MF_STRING, ID_MENU_EXPORT_ICS, L"导出 .ics…");
     AppendMenuW(m, MF_STRING, ID_MENU_QUICK_ICS, L"快速导出 .ics（存到文档）");
