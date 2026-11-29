@@ -499,10 +499,21 @@ static void paint(HWND hwnd) {
 // ---------------------------------------------------------------- 提示卡
 static std::wstring g_tipTitle, g_tipBody;
 static int g_tipIndex = -1;
+static float g_tipT = 19.0f;    // 标题字号（px）
+static float g_tipB = 14.0f;    // 正文字号（px）
+static float g_tipPad = 14.0f;  // 内边距
+
+static void tipMetrics() {
+    int W = g_layout.W > 0 ? g_layout.W : 780;
+    g_tipT = std::max(15.0f, std::roundf(W * 0.024f));
+    g_tipB = std::max(12.0f, std::roundf(W * 0.018f));
+    g_tipPad = std::max(10.0f, std::roundf(W * 0.018f));
+}
 
 static void paintTip(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC hdc = BeginPaint(hwnd, &ps);
+    SelectClipRgn(hdc, nullptr);
     RECT rc;
     GetClientRect(hwnd, &rc);
     HDC mem = CreateCompatibleDC(hdc);
@@ -517,12 +528,15 @@ static void paintTip(HWND hwnd) {
         Pen border(g_theme.border, 1.0f);
         g.DrawRectangle(&border, 0, 0, rc.right - 1, rc.bottom - 1);
 
-        float pad = 14.0f;
-        Font ft(kFontFace, 19.0f, FontStyleBold, UnitPixel);
-        Font fb(kFontFace, 14.0f, FontStyleRegular, UnitPixel);
-        drawText(g, g_tipTitle, ft, g_theme.ink, RectF(pad, 9, rc.right - 2 * pad, 26));
+        float pad = g_tipPad;
+        float titleH = g_tipT * 1.45f;
+        Font ft(kFontFace, g_tipT, FontStyleBold, UnitPixel);
+        Font fb(kFontFace, g_tipB, FontStyleRegular, UnitPixel);
+        drawText(g, g_tipTitle, ft, g_theme.ink,
+                 RectF(pad, pad * 0.65f, rc.right - 2 * pad, titleH));
         drawText(g, g_tipBody, fb, Color(255, 0x4b, 0x5a, 0x72),
-                 RectF(pad, 38, rc.right - 2 * pad, rc.bottom - 44));
+                 RectF(pad, pad * 0.65f + titleH + 2, rc.right - 2 * pad,
+                       rc.bottom - pad));
     }
     BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
     SelectObject(mem, old);
@@ -550,12 +564,13 @@ static void showTip(const Event& e, const Week& wk, int startDays, POINT pt) {
 
     g_tipTitle = e.title;
     g_tipBody = body;
+    tipMetrics();
 
     HDC hdc = GetDC(nullptr);
     {
         Graphics g(hdc);
-        Font ft(kFontFace, 19.0f, FontStyleBold, UnitPixel);
-        Font fb(kFontFace, 14.0f, FontStyleRegular, UnitPixel);
+        Font ft(kFontFace, g_tipT, FontStyleBold, UnitPixel);
+        Font fb(kFontFace, g_tipB, FontStyleRegular, UnitPixel);
         StringFormat nw;
         nw.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsNoClip);
 
@@ -583,9 +598,9 @@ static void showTip(const Event& e, const Week& wk, int startDays, POINT pt) {
             pos = nl + 1;
         }
 
-        int w = (int)std::ceil(tw) + 30;
-        int h = (int)std::ceil(th) + 24;
-        w = std::max(160, std::min(w, 520));
+        int w = (int)std::ceil(tw) + (int)(g_tipPad * 2) + 2;
+        int h = (int)std::ceil(th) + (int)(g_tipPad * 1.6f);
+        w = std::max(180, std::min(w, (int)(g_layout.W * 0.72f)));
 
         int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
         int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
