@@ -1,4 +1,4 @@
-﻿#define WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
@@ -473,6 +473,9 @@ static void renderWidget(Graphics& g, int W, int H) {
 static void paint(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC hdc = BeginPaint(hwnd, &ps);
+    // BeginPaint 会把绘制限制在"无效区域"里，拉窗口时只重画新增的那一条，
+    // 其余地方留着旧内容 —— 这就是拖拽出现残影的原因。这里把裁剪区去掉，整块重画。
+    SelectClipRgn(hdc, nullptr);
     RECT rc;
     GetClientRect(hwnd, &rc);
     int W = rc.right, H = rc.bottom;
@@ -807,12 +810,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 bool w = g_zone == Z_W || g_zone == Z_NW || g_zone == Z_SW;
                 bool n = g_zone == Z_N || g_zone == Z_NE || g_zone == Z_NW;
                 bool s = g_zone == Z_S || g_zone == Z_SE || g_zone == Z_SW;
-                if (e) nw = std::max(420, nw + dx);
-                if (s) nh = std::max(560, nh + dy);
-                if (w) { int nw2 = std::max(420, nw - dx); nx += nw - nw2; nw = nw2; }
-                if (n) { int nh2 = std::max(560, nh - dy); ny += nh - nh2; nh = nh2; }
+                int maxW = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                int maxH = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                if (e) nw = std::max(420, std::min(nw + dx, maxW));
+                if (s) nh = std::max(560, std::min(nh + dy, maxH));
+                if (w) { int nw2 = std::max(420, std::min(nw - dx, maxW)); nx += nw - nw2; nw = nw2; }
+                if (n) { int nh2 = std::max(560, std::min(nh - dy, maxH)); ny += nh - nh2; nh = nh2; }
                 SetWindowPos(hwnd, nullptr, nx, ny, nw, nh,
                              SWP_NOZORDER | SWP_NOACTIVATE);
+                InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
             if (g_moving) {
@@ -925,11 +931,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             fclose(f);
             g_dataPath = p;
         } else {
+            // 第一次跑：把示例复制成 data.json，之后所有修改都写这一份
             std::string ex = toUtf8(dir) + "\\data.example.json";
-            FILE* f2 = fopen(ex.c_str(), "rb");
-            if (f2) {
-                fclose(f2);
-                g_dataPath = ex;
+            std::wstring wp = toWide(p), wex = toWide(ex);
+            if (CopyFileW(wex.c_str(), wp.c_str(), TRUE)) {
+                g_dataPath = p;
+            } else {
+                FILE* f2 = fopen(ex.c_str(), "rb");
+                if (f2) {
+                    fclose(f2);
+                    g_dataPath = ex;
+                }
             }
         }
     }
