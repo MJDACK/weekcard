@@ -716,6 +716,21 @@ static std::string foldIcs(const std::string& line) {
 }
 
 // 把整份数据写成 iCalendar；返回事件数（0 表示失败）
+static void logExport(const std::wstring& msg) {
+    wchar_t dir[MAX_PATH] = L"";
+    if (!SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, dir))) return;
+    std::wstring p = std::wstring(dir) + L"\\WeekCardCpp";
+    CreateDirectoryW(p.c_str(), nullptr);
+    p += L"\\export.log";
+    FILE* f = _wfopen(p.c_str(), L"a, ccs=UTF-8");
+    if (!f) return;
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    fwprintf(f, L"%04d-%02d-%02d %02d:%02d:%02d  %s\n", st.wYear, st.wMonth, st.wDay,
+             st.wHour, st.wMinute, st.wSecond, msg.c_str());
+    fclose(f);
+}
+
 bool weekcard_write_ics(const Doc& doc, const std::wstring& path, int* countOut) {
     if (countOut) *countOut = 0;
     if (doc.weeks.empty()) return false;
@@ -789,7 +804,11 @@ bool weekcard_write_ics(const Doc& doc, const std::wstring& path, int* countOut)
     }
 
     FILE* f = _wfopen(path.c_str(), L"wb");
-    if (!f) return false;
+    if (!f) {
+        logExport(L"ics 写入失败: " + path);
+        return false;
+    }
+    logExport(L"ics 写入: " + path);
     fwrite(out.data(), 1, out.size(), f);
     fclose(f);
     if (countOut) *countOut = n;
