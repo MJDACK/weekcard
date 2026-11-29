@@ -27,6 +27,7 @@ enum {
     ID_LIST = 1010,
     ID_ADD = 1020, ID_EDIT, ID_DEL, ID_IMPORT, ID_IMPORT_AS,
     ID_AUTO = 1030, ID_WHEEL, ID_EXPORT_PATH, ID_BROWSE, ID_EXPORT_NOW,
+    ID_EXPORT_ICS = 1035,
     ID_SAVE = 1040, ID_CANCEL,
     ID_ED_DAY = 1101, ID_ED_TITLE, ID_ED_START, ID_ED_END, ID_ED_PLACE, ID_ED_CAT,
     ID_ED_OK = 1110, ID_ED_CANCEL
@@ -345,9 +346,11 @@ LRESULT CALLBACK SettingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             makeChild(h, L"STATIC", L"导出路径", 0, 0, 260, 452, 60, 22, f);
             c->edExport = makeChild(h, L"EDIT", toWide(c->exportPath).c_str(),
                                     WS_BORDER | ES_AUTOHSCROLL, ID_EXPORT_PATH, 322, 450,
-                                    270, 24, f);
-            makeChild(h, L"BUTTON", L"浏览…", BS_PUSHBUTTON, ID_BROWSE, 598, 449, 60, 26, f);
-            makeChild(h, L"BUTTON", L"立即导出", BS_PUSHBUTTON, ID_EXPORT_NOW, 662, 449, 86,
+                                    238, 24, f);
+            makeChild(h, L"BUTTON", L"浏览…", BS_PUSHBUTTON, ID_BROWSE, 566, 449, 56, 26, f);
+            makeChild(h, L"BUTTON", L"导出图片", BS_PUSHBUTTON, ID_EXPORT_NOW, 626, 449, 72,
+                      26, f);
+            makeChild(h, L"BUTTON", L"导出 .ics", BS_PUSHBUTTON, ID_EXPORT_ICS, 702, 449, 70,
                       26, f);
 
             makeChild(h, L"BUTTON", L"保存", BS_DEFPUSHBUTTON, ID_SAVE, 560, 486, 80, 28, f);
@@ -488,6 +491,28 @@ LRESULT CALLBACK SettingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 if (p.empty()) return 0;
                 if (weekcard_export_png(p)) MessageBoxW(h, L"已导出", L"周表", MB_ICONINFORMATION);
                 else MessageBoxW(h, L"导出失败", L"周表", MB_ICONERROR);
+                return 0;
+            }
+            if (id == ID_EXPORT_ICS) {
+                wchar_t path[MAX_PATH] = L"课表.ics";
+                OPENFILENAMEW ofn = {};
+                ofn.lStructSize = sizeof(ofn);
+                ofn.hwndOwner = h;
+                ofn.lpstrFilter = L"iCalendar\0*.ics\0";
+                ofn.lpstrFile = path;
+                ofn.nMaxFile = MAX_PATH;
+                ofn.lpstrDefExt = L"ics";
+                ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+                if (GetSaveFileNameW(&ofn)) {
+                    int count = 0;
+                    if (weekcard_write_ics(c->doc, path, &count)) {
+                        wchar_t msg[128];
+                        swprintf_s(msg, L"已导出 %d 个事件", count);
+                        MessageBoxW(h, msg, L"周表", MB_ICONINFORMATION);
+                    } else {
+                        MessageBoxW(h, L"导出失败", L"周表", MB_ICONERROR);
+                    }
+                }
                 return 0;
             }
             if (id == ID_SAVE) {

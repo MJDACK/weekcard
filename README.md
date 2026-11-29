@@ -1,4 +1,4 @@
-# WeekCard（C++ 版）· 桌面周表挂件
+﻿# WeekCard（C++ 版）· 桌面周表挂件
 
 同一个挂件的 C++ / Win32 + GDI+ 重写：**单个 250 KB exe，不依赖 Python，不依赖 .NET**，双击就跑。
 
@@ -13,6 +13,7 @@
 - 鼠标悬停弹详情：标题、日期星期、起止、地点、分类、第几周
 - 右键「设置」：周次切换、事件增删改、导入 `.ics`、开机自启开关、导出路径
 - 导出 PNG（GDI+ 编码，不需要第三方库）
+- 导出 .ics（iCalendar，手机日历 / Outlook / Rainlendar 可直接导入）
 - 当前时间红线，每分钟刷新一次
 - 同一个数据文件只跑一个实例
 
@@ -40,6 +41,7 @@ WeekCard.exe                        # 用同目录 data.json（没有就用 data
 WeekCard.exe D:\some\data.json      # 指定数据文件
 WeekCard.exe data.json --settings   # 直接打开设置
 WeekCard.exe data.json --export out.png   # 导出图片后退出（CI / 脚本用）
+WeekCard.exe data.json --export-ics out.ics  # 导出 iCalendar 后退出
 WeekCard.exe data.json --week 0     # 指定显示第几周（从 0 开始）
 ```
 

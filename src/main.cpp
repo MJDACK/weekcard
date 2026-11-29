@@ -657,6 +657,132 @@ bool weekcard_export_png(const std::wstring& path) {
     return bmp.Save(path.c_str(), &clsid, nullptr) == Ok;
 }
 
+// ---------------------------------------------------------------- 导出 .ics
+static std::string icsEscape(const std::wstring& w) {
+    std::string s = toUtf8(w);
+    std::string out;
+    for (char c : s) {
+        if (c == '\\' || c == ';' || c == ',') {
+            out += '\\';
+            out += c;
+        } else if (c == '\n') {
+            out += "\\n";
+        } else if (c != '\r') {
+            out += c;
+        }
+    }
+    return out;
+}
+
+static std::string foldIcs(const std::string& line) {
+    std::string out, cur;
+    int limit = 75;
+    size_t i = 0;
+    while (i < line.size()) {
+        unsigned char c = (unsigned char)line[i];
+        int len = 1;
+        if (c >= 0xF0) len = 4;
+        else if (c >= 0xE0) len = 3;
+        else if (c >= 0xC0) len = 2;
+        if (i + len > line.size()) len = 1;
+        if ((int)cur.size() + len > limit) {
+            out += cur;
+            out += "\r\n ";
+            cur.clear();
+            limit = 74;
+        }
+        cur.append(line, i, len);
+        i += len;
+    }
+    out += cur;
+    return out;
+}
+
+// 把整份数据写成 iCalendar；返回事件数（0 表示失败）
+bool weekcard_write_ics(const Doc& doc, const std::wstring& path, int* countOut) {
+    if (countOut) *countOut = 0;
+    if (doc.weeks.empty()) return false;
+
+    char stamp[32];
+    SYSTEMTIME st;
+    GetSystemTime(&st);
+    snprintf(stamp, sizeof(stamp), "%04d%02d%02dT%02d%02d%02dZ", st.wYear, st.wMonth,
+             st.wDay, st.wHour, st.wMinute, st.wSecond);
+
+    std::vector<std::string> lines = {
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//WeekCard//weekcard//CN",
+        "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
+        "X-WR-CALNAME:" + icsEscape(doc.owner.empty() ? L"课表" : doc.owner),
+        "X-WR-TIMEZONE:Asia/Shanghai",
+        "BEGIN:VTIMEZONE", "TZID:Asia/Shanghai", "X-LIC-LOCATION:Asia/Shanghai",
+        "BEGIN:STANDARD", "DTSTART:19700101T000000", "TZOFFSETFROM:+0800",
+        "TZOFFSETTO:+0800", "TZNAME:CST", "END:STANDARD", "END:VTIMEZONE",
+    };
+
+    static const wchar_t* kCatLabel[3] = {L"course", L"duty", L"work"};
+    int n = 0;
+    for (auto& wk : g_doc.weeks) {
+        int y, m, d;
+        if (!parseDate(wk.start, y, m, d)) continue;
+        int startDays = dateToDays(y, m, d);
+        for (auto& e : wk.events) {
+            std::string ds = daysToDate(startDays + e.day);
+            std::string s = toUtf8(e.start), t = toUtf8(e.end);
+            if (s.size() < 5 || t.size() < 5) continue;
+            std::string sH = s.substr(0, 2) + s.substr(3, 2) + "00";
+            std::string tH = t.substr(0, 2) + t.substr(3, 2) + "00";
+            std::string ymd(10, ' ');
+            sscanf_s(ds.c_str(), "%*4s", nullptr);  // 保持格式：YYYY-MM-DD
+            std::string d8 = ds.substr(0, 4) + ds.substr(5, 2) + ds.substr(8, 2);
+            n++;
+            char uid[96];
+            snprintf(uid, sizeof(uid), "UID:weekcard-%s-%s-%d@local", d8.c_str(),
+                     sH.c_str(), n);
+            std::string desc = toUtf8(wk.label);
+            if (!desc.empty()) desc += " ";
+            desc += s + "-" + t;
+
+            lines.push_back("BEGIN:VEVENT");
+            lines.push_back(uid);
+            lines.push_back(std::string("DTSTAMP:") + stamp);
+            lines.push_back("DTSTART;TZID=Asia/Shanghai:" + d8 + "T" + sH);
+            lines.push_back("DTEND;TZID=Asia/Shanghai:" + d8 + "T" + tH);
+            lines.push_back("SUMMARY:" + icsEscape(e.title));
+            lines.push_back("LOCATION:" + icsEscape(e.place));
+            lines.push_back("DESCRIPTION:" + icsEscape(toWide(desc)));
+            lines.push_back("CATEGORIES:" + icsEscape(e.category));
+            lines.push_back("TRANSP:OPAQUE");
+            lines.push_back("BEGIN:VALARM");
+            int mins = e.category == L"work" ? 30 : (e.category == L"duty" ? 15 : 10);
+            char tr[32];
+            snprintf(tr, sizeof(tr), "TRIGGER:-PT%dM", mins);
+            lines.push_back(tr);
+            lines.push_back("ACTION:DISPLAY");
+            lines.push_back("DESCRIPTION:" + icsEscape(e.title));
+            lines.push_back("END:VALARM");
+            lines.push_back("END:VEVENT");
+        }
+    }
+    lines.push_back("END:VCALENDAR");
+
+    std::string out;
+    for (size_t i = 0; i < lines.size(); i++) {
+        out += foldIcs(lines[i]);
+        out += "\r\n";
+    }
+
+    FILE* f = _wfopen(path.c_str(), L"wb");
+    if (!f) return false;
+    fwrite(out.data(), 1, out.size(), f);
+    fclose(f);
+    if (countOut) *countOut = n;
+    return n > 0;
+}
+
+bool weekcard_export_ics(const std::wstring& path, int* countOut) {
+    return weekcard_write_ics(g_doc, path, countOut);
+}
+
 // ---------------------------------------------------------------- 窗口过程
 static const int ID_MENU_SETTINGS = 100;
 static const int ID_MENU_EXPORT = 101;
@@ -667,6 +793,7 @@ static const int ID_MENU_RELOAD = 105;
 static const int ID_MENU_TOPMOST = 106;
 static const int ID_MENU_RESET = 107;
 static const int ID_MENU_QUIT = 108;
+static const int ID_MENU_EXPORT_ICS = 109;
 
 enum Zone { Z_NONE, Z_N, Z_S, Z_E, Z_W, Z_NW, Z_NE, Z_SW, Z_SE };
 
@@ -723,6 +850,7 @@ static void showMenu(HWND hwnd, POINT pt) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, ID_MENU_SETTINGS, L"设置…");
     AppendMenuW(m, MF_STRING, ID_MENU_EXPORT, L"导出图片…");
+    AppendMenuW(m, MF_STRING, ID_MENU_EXPORT_ICS, L"导出 .ics…");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_MENU_PREV, L"上一周");
     AppendMenuW(m, MF_STRING, ID_MENU_NEXT, L"下一周");
@@ -758,6 +886,28 @@ static void showMenu(HWND hwnd, POINT pt) {
                     g_state.exportPath = toUtf8(path);
                     saveState();
                     MessageBoxW(hwnd, L"已导出", L"周表", MB_ICONINFORMATION);
+                } else {
+                    MessageBoxW(hwnd, L"导出失败", L"周表", MB_ICONERROR);
+                }
+            }
+            break;
+        }
+        case ID_MENU_EXPORT_ICS: {
+            wchar_t path[MAX_PATH] = L"课表.ics";
+            OPENFILENAMEW ofn = {};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = hwnd;
+            ofn.lpstrFilter = L"iCalendar\0*.ics\0";
+            ofn.lpstrFile = path;
+            ofn.nMaxFile = MAX_PATH;
+            ofn.lpstrDefExt = L"ics";
+            ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+            if (GetSaveFileNameW(&ofn)) {
+                int count = 0;
+                if (weekcard_export_ics(path, &count)) {
+                    wchar_t msg[128];
+                    swprintf_s(msg, L"已导出 %d 个事件", count);
+                    MessageBoxW(hwnd, msg, L"周表", MB_ICONINFORMATION);
                 } else {
                     MessageBoxW(hwnd, L"导出失败", L"周表", MB_ICONERROR);
                 }
@@ -1037,6 +1187,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
 
     // 命令行导出：WeekCard.exe data.json --export out.png
+    if (__argc > 2 && wcscmp(__wargv[2], L"--export-ics") == 0) {
+        std::wstring out = __argc > 3 ? __wargv[3] : L"export.ics";
+        int count = 0;
+        bool ok = weekcard_export_ics(out, &count);
+        GdiplusShutdown(token);
+        return ok ? 0 : 1;
+    }
+
     if (__argc > 2 && wcscmp(__wargv[2], L"--export") == 0) {
         std::wstring out = __argc > 3 ? __wargv[3] : L"export.png";
         bool ok = weekcard_export_png(out);
