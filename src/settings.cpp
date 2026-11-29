@@ -483,6 +483,9 @@ LRESULT CALLBACK SettingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 ofn.nMaxFile = MAX_PATH;
                 ofn.lpstrDefExt = L"png";
                 ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+                wchar_t docs[MAX_PATH] = L"";
+                if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, 0, docs)))
+                    ofn.lpstrInitialDir = docs;
                 if (GetSaveFileNameW(&ofn)) SetWindowTextW(c->edExport, path);
                 return 0;
             }
@@ -503,6 +506,9 @@ LRESULT CALLBACK SettingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 ofn.nMaxFile = MAX_PATH;
                 ofn.lpstrDefExt = L"ics";
                 ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+                wchar_t docs[MAX_PATH] = L"";
+                if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, 0, docs)))
+                    ofn.lpstrInitialDir = docs;
                 if (GetSaveFileNameW(&ofn)) {
                     int count = 0;
                     if (weekcard_write_ics(c->doc, path, &count)) {

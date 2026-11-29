@@ -7,6 +7,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <shellapi.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <cmath>
@@ -94,6 +95,22 @@ static const Category& catOf(const std::wstring& key) {
     for (auto& c : g_theme.cats)
         if (c.key == key) return c;
     return g_theme.cats[0];
+}
+
+static std::wstring documentsDir() {
+    wchar_t buf[MAX_PATH] = L"";
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, 0, buf))) return buf;
+    return L"";
+}
+
+// 写不进去时的备选路径：同名的「文档」目录位置
+static std::wstring fallbackPath(const std::wstring& original) {
+    std::wstring docs = documentsDir();
+    if (docs.empty()) return L"";
+    size_t pos = original.find_last_of(L'\\');
+    std::wstring name = pos == std::wstring::npos ? original : original.substr(pos + 1);
+    if (name.empty()) name = L"课表.ics";
+    return docs + L"\\" + name;
 }
 
 static std::wstring appDataPath(const wchar_t* name) {
@@ -784,6 +801,7 @@ bool weekcard_export_ics(const std::wstring& path, int* countOut) {
 }
 
 // ---------------------------------------------------------------- 窗口过程
+
 static const int ID_MENU_SETTINGS = 100;
 static const int ID_MENU_EXPORT = 101;
 static const int ID_MENU_PREV = 102;
@@ -904,9 +922,22 @@ static void showMenu(HWND hwnd, POINT pt) {
             ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
             if (GetSaveFileNameW(&ofn)) {
                 int count = 0;
-                if (weekcard_export_ics(path, &count)) {
-                    wchar_t msg[128];
-                    swprintf_s(msg, L"已导出 %d 个事件", count);
+                std::wstring used = path;
+                bool ok = weekcard_export_ics(path, &count);
+                if (!ok) {
+                    std::wstring alt = fallbackPath(path);
+                    if (!alt.empty() && weekcard_export_ics(alt, &count)) {
+                        ok = true;
+                        used = alt;
+                    }
+                }
+                if (ok) {
+                    wchar_t msg[MAX_PATH + 96];
+                    if (used == std::wstring(path))
+                        swprintf_s(msg, L"已导出 %d 个事件", count);
+                    else
+                        swprintf_s(msg, L"原位置写不进去，已改存到：\n%s\n（%d 个事件）",
+                                   used.c_str(), count);
                     MessageBoxW(hwnd, msg, L"周表", MB_ICONINFORMATION);
                 } else {
                     MessageBoxW(hwnd, L"导出失败", L"周表", MB_ICONERROR);
