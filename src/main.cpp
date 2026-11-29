@@ -658,6 +658,16 @@ static int getEncoderClsid(const WCHAR* format, CLSID* pClsid) {
     return -1;
 }
 
+static bool exportPngSized(int W, int H, const std::wstring& path) {
+    if (W <= 0 || H <= 0) return false;
+    Bitmap bmp(W, H, PixelFormat32bppARGB);
+    Graphics g(&bmp);
+    renderWidget(g, W, H);
+    CLSID clsid;
+    if (getEncoderClsid(L"image/png", &clsid) < 0) return false;
+    return bmp.Save(path.c_str(), &clsid, nullptr) == Ok;
+}
+
 bool weekcard_export_png(const std::wstring& path) {
     if (!g_hwnd) return false;
     RECT rc;
@@ -887,7 +897,13 @@ static void reloadDoc() {
 static void showMenu(HWND hwnd, POINT pt) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, ID_MENU_SETTINGS, L"设置…");
-    AppendMenuW(m, MF_STRING, ID_MENU_EXPORT, L"导出图片…");
+    HMENU sub = CreatePopupMenu();
+    AppendMenuW(sub, MF_STRING, ID_MENU_EXPORT, L"当前窗口");
+    AppendMenuW(sub, MF_STRING, ID_MENU_EXPORT + 1, L"1:1 方图 1440×1440");
+    AppendMenuW(sub, MF_STRING, ID_MENU_EXPORT + 2, L"4:5 竖图 1200×1500");
+    AppendMenuW(sub, MF_STRING, ID_MENU_EXPORT + 3, L"9:16 竖图 1080×1920");
+    AppendMenuW(sub, MF_STRING, ID_MENU_EXPORT + 4, L"16:9 横图 1920×1080");
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, L"导出图片");
     AppendMenuW(m, MF_STRING, ID_MENU_EXPORT_ICS, L"导出 .ics…");
     AppendMenuW(m, MF_STRING, ID_MENU_QUICK_ICS, L"快速导出 .ics（存到文档）");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -910,8 +926,23 @@ static void showMenu(HWND hwnd, POINT pt) {
             saveState();
             reloadDoc();
             break;
-        case ID_MENU_EXPORT: {
-            wchar_t path[MAX_PATH] = L"课表.png";
+        case 120:
+        case 121:
+        case 122:
+        case 123:
+        case 124: {
+            static const int sizes[][2] = {{0, 0},      {1440, 1440}, {1200, 1500},
+                                           {1080, 1920}, {1920, 1080}};
+            int idx = cmd - 120;
+            int tw = sizes[idx][0], th = sizes[idx][1];
+            if (tw == 0) {
+                RECT c;
+                GetClientRect(hwnd, &c);
+                tw = c.right;
+                th = c.bottom;
+            }
+            wchar_t path[MAX_PATH];
+            swprintf_s(path, L"课表_%dx%d.png", tw, th);
             OPENFILENAMEW ofn = {};
             ofn.lStructSize = sizeof(ofn);
             ofn.hwndOwner = hwnd;
@@ -920,8 +951,10 @@ static void showMenu(HWND hwnd, POINT pt) {
             ofn.nMaxFile = MAX_PATH;
             ofn.lpstrDefExt = L"png";
             ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+            std::wstring docs = documentsDir();
+            ofn.lpstrInitialDir = docs.empty() ? nullptr : docs.c_str();
             if (GetSaveFileNameW(&ofn)) {
-                if (weekcard_export_png(path)) {
+                if (exportPngSized(tw, th, path)) {
                     g_state.exportPath = toUtf8(path);
                     saveState();
                     MessageBoxW(hwnd, L"已导出", L"周表", MB_ICONINFORMATION);
@@ -1258,6 +1291,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
 
     // 命令行导出：WeekCard.exe data.json --export out.png
+    if (__argc > 4 && wcscmp(__wargv[2], L"--export-size") == 0) {
+        int w = 0, h = 0;
+        swscanf_s(__wargv[3], L"%dx%d", &w, &h);
+        bool ok = exportPngSized(w, h, __wargv[4]);
+        GdiplusShutdown(token);
+        return ok ? 0 : 1;
+    }
+
     if (__argc > 2 && wcscmp(__wargv[2], L"--export-ics") == 0) {
         std::wstring out = __argc > 3 ? __wargv[3] : L"export.ics";
         int count = 0;
