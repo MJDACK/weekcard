@@ -1,4 +1,4 @@
-#define WIN32_LEAN_AND_MEAN
+﻿#define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
@@ -831,6 +831,7 @@ static const int ID_MENU_TOPMOST = 106;
 static const int ID_MENU_RESET = 107;
 static const int ID_MENU_QUIT = 108;
 static const int ID_MENU_EXPORT_ICS = 109;
+static const int ID_MENU_QUICK_ICS = 110;
 
 enum Zone { Z_NONE, Z_N, Z_S, Z_E, Z_W, Z_NW, Z_NE, Z_SW, Z_SE };
 
@@ -888,6 +889,7 @@ static void showMenu(HWND hwnd, POINT pt) {
     AppendMenuW(m, MF_STRING, ID_MENU_SETTINGS, L"设置…");
     AppendMenuW(m, MF_STRING, ID_MENU_EXPORT, L"导出图片…");
     AppendMenuW(m, MF_STRING, ID_MENU_EXPORT_ICS, L"导出 .ics…");
+    AppendMenuW(m, MF_STRING, ID_MENU_QUICK_ICS, L"快速导出 .ics（存到文档）");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_MENU_PREV, L"上一周");
     AppendMenuW(m, MF_STRING, ID_MENU_NEXT, L"下一周");
@@ -961,6 +963,25 @@ static void showMenu(HWND hwnd, POINT pt) {
                 } else {
                     MessageBoxW(hwnd, L"导出失败", L"周表", MB_ICONERROR);
                 }
+            }
+            break;
+        }
+        case ID_MENU_QUICK_ICS: {
+            std::wstring docs = documentsDir();
+            if (docs.empty()) { MessageBoxW(hwnd, L"找不到「文档」目录", L"周表", MB_ICONERROR); break; }
+            SYSTEMTIME lt;
+            GetLocalTime(&lt);
+            wchar_t name[64];
+            swprintf_s(name, L"课表_%04d%02d%02d-%02d%02d.ics", lt.wYear, lt.wMonth, lt.wDay,
+                       lt.wHour, lt.wMinute);
+            std::wstring path = docs + L"\\" + name;
+            int count = 0;
+            if (weekcard_export_ics(path, &count)) {
+                wchar_t msg[MAX_PATH + 64];
+                swprintf_s(msg, L"已导出 %d 个事件：\n%s", count, path.c_str());
+                MessageBoxW(hwnd, msg, L"周表", MB_ICONINFORMATION);
+            } else {
+                MessageBoxW(hwnd, L"导出失败", L"周表", MB_ICONERROR);
             }
             break;
         }
