@@ -1,4 +1,4 @@
-#define WIN32_LEAN_AND_MEAN
+﻿#define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
@@ -67,7 +67,7 @@ static std::vector<HitRect> g_hits;
 
 struct Layout {
     int W = 0, H = 0;
-    int pad = 14, gutter = 46, titleH = 30, headH = 40, gridTop = 0, gridH = 0;
+    int pad = 14, gutter = 46, titleH = 30, headH = 40, gridTop = 0, gridH = 0, tipH = 22;
     float colW = 100, px = 1.3f;
 };
 static Layout g_layout;
@@ -267,7 +267,9 @@ static void computeLayout(int W, int H, const Week& wk) {
     L.titleH = std::max(22, (int)std::lround(L.H * 0.026));
     L.headH = std::max(28, (int)std::lround(L.H * 0.034));
     L.gridTop = L.pad + L.titleH + L.headH;
-    L.gridH = L.H - L.gridTop - (int)(L.pad * 0.8f);
+    // 底部留一条放冲突统计和"第几周"的横条，别让它压住刻度
+    L.tipH = std::max(20, (int)std::lround(L.H * 0.024));
+    L.gridH = L.H - L.gridTop - L.tipH - (int)(L.pad * 0.6f);
     int span = (wk.dayEnd - wk.dayStart) * 60;
     L.px = span > 0 ? (float)L.gridH / span : 1.0f;
 }
@@ -475,14 +477,17 @@ static void renderWidget(Graphics& g, int W, int H) {
                 wcscat_s(tipBuf, add);
             }
             if (tipBuf[0]) {
-                Font f(kFontFace, (float)std::max(7, (int)std::lround(W * 0.012)),
-                       FontStyleRegular, UnitPixel);
+                int fs = std::max(8, (int)std::lround(W * 0.013));
+                Font f(kFontFace, (float)fs, FontStyleRegular, UnitPixel);
                 StringFormat fmt;
                 fmt.SetAlignment(StringAlignmentFar);
+                fmt.SetLineAlignment(StringAlignmentNear);
                 SolidBrush br(lanes.count > 0 ? g_theme.now : g_theme.muted);
+                // 放在网格下方的空白处，别压到最后一行刻度、也别顶到卡片边上
+                float ty = (float)(L.gridTop + L.gridH + 4);
                 g.DrawString(tipBuf, (INT)wcslen(tipBuf), &f,
-                             RectF((float)L.pad, (float)H - L.pad - 6,
-                                   (float)W - 2 * L.pad - 2, 18), &fmt, &br);
+                             RectF((float)L.pad, ty, (float)W - 2 * L.pad - 2,
+                                   (float)fs + 6), &fmt, &br);
             }
         }
 }
