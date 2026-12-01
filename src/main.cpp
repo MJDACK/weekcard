@@ -1,4 +1,4 @@
-﻿#define WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
@@ -54,6 +54,7 @@ struct Theme {
 
 static Theme g_theme;
 static Doc g_doc;
+static bool g_isSample = false;  // 当前显示的是内置示例数据
 static std::string g_dataPath;
 static int g_week = 0;
 static bool g_resizing = false;
@@ -67,7 +68,7 @@ static std::vector<HitRect> g_hits;
 
 struct Layout {
     int W = 0, H = 0;
-    int pad = 14, gutter = 46, titleH = 30, headH = 40, gridTop = 0, gridH = 0, tipH = 22;
+    int pad = 14, gutter = 46, titleH = 30, headH = 40, gridTop = 0, gridH = 0, tipH = 22, titleFs = 16;
     float colW = 100, px = 1.3f;
 };
 static Layout g_layout;
@@ -265,7 +266,15 @@ static void computeLayout(int W, int H, const Week& wk) {
     L.gutter = std::max(30, (int)std::lround(L.W * 0.060));
     L.colW = (L.W - 2.0f * L.pad - L.gutter) / 7.0f;
     L.titleH = std::max(22, (int)std::lround(L.H * 0.026));
-    L.headH = std::max(28, (int)std::lround(L.H * 0.034));
+    // 标题字号按宽度算，行高必须跟着字号走，不然大图上标题会压到星期表头
+    L.titleFs = std::max(11, (int)std::lround(L.W * 0.023));
+    L.titleH = std::max(L.titleH, (int)std::lround(L.titleFs * 1.35));
+    // 表头要装得下"周几"(粗) + 日期(小) 两行，按字号反推高度
+    {
+        int dayFs = std::max(9, std::min((int)std::lround(L.colW * 0.17), 22));
+        int dateFs = std::max(7, std::min((int)std::lround(L.colW * 0.12), 16));
+        L.headH = std::max(28, (int)std::lround(dayFs * 1.35 + dateFs * 1.5 + 6));
+    }
     L.gridTop = L.pad + L.titleH + L.headH;
     // 底部留一条放冲突统计和"第几周"的横条，别让它压住刻度
     L.tipH = std::max(20, (int)std::lround(L.H * 0.024));
@@ -306,7 +315,7 @@ static void renderWidget(Graphics& g, int W, int H) {
         {
             std::wstring head = wk->label + L" · " + dateLabel(wk->start) + L" – " +
                                 dateLabel(daysToDate(startDays + 6));
-            int fs = std::max(11, (int)std::lround(W * 0.023));
+            int fs = L.titleFs;
             Font f(kFontFace, (float)fs, FontStyleBold, UnitPixel);
             drawText(g, head, f, g_theme.ink,
                      RectF((float)L.pad + 2, (float)L.pad + 1, (float)W * 0.62f,
@@ -467,9 +476,17 @@ static void renderWidget(Graphics& g, int W, int H) {
 
         // 底部提示
         {
-            wchar_t tipBuf[128] = L"";
-            if (lanes.count > 0)
+            wchar_t tipBuf[160] = L"";
+            if (g_isSample) {
+                wcscpy_s(tipBuf, L"示例数据 · 右键 → 设置，改成你的课表");
+                if (lanes.count > 0) {
+                    wchar_t c[64];
+                    swprintf_s(c, L"    ⚠ %d 个事件时间冲突", lanes.count);
+                    wcscat_s(tipBuf, c);
+                }
+            } else if (lanes.count > 0) {
                 swprintf_s(tipBuf, L"⚠ %d 个事件时间冲突", lanes.count);
+            }
             if (g_doc.weeks.size() > 1) {
                 wchar_t add[64];
                 swprintf_s(add, L"%s%d/%d 周", tipBuf[0] ? L"    " : L"",
@@ -1187,6 +1204,41 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+// 没有任何数据文件时用的示例周，保证双击就能看到东西
+static Doc sampleDoc() {
+    Doc d;
+    d.owner = L"你的名字";
+    Week w;
+    w.label = L"示例周";
+    // 本周一
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    int days = dateToDays(st.wYear, st.wMonth, st.wDay);
+    int dow = ((days % 7) + 7) % 7;  // 1970-01-01 是周四
+    int back = (dow + 3) % 7;        // 回到周一
+    w.start = daysToDate(days - back);
+    w.dayStart = 8;
+    w.dayEnd = 22;
+    auto ev = [](int day, const wchar_t* title, const wchar_t* s, const wchar_t* e,
+                 const wchar_t* place, const wchar_t* cat) {
+        Event x;
+        x.day = day;
+        x.title = title;
+        x.start = s;
+        x.end = e;
+        x.place = place;
+        x.category = cat;
+        return x;
+    };
+    w.events.push_back(ev(0, L"高等数学", L"08:30", L"10:05", L"F3-101", L"course"));
+    w.events.push_back(ev(0, L"大学英语", L"14:00", L"15:40", L"F3-102", L"course"));
+    w.events.push_back(ev(2, L"线性代数", L"10:20", L"11:55", L"F3-103", L"course"));
+    w.events.push_back(ev(3, L"值班", L"13:00", L"15:40", L"办公室", L"duty"));
+    w.events.push_back(ev(4, L"社团活动", L"18:30", L"20:30", L"活动中心", L"work"));
+    d.weeks.push_back(w);
+    return d;
+}
+
 // ---------------------------------------------------------------- 入口
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     std::string dataArg;
@@ -1236,6 +1288,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     loadState();
 
     g_doc = loadDoc(g_dataPath);
+    if (g_doc.weeks.empty()) {
+        // 找不到数据：给一份示例，别让人双击之后看见一片空白
+        g_doc = sampleDoc();
+        g_isSample = true;
+    }
     {
         SYSTEMTIME st;
         GetLocalTime(&st);
