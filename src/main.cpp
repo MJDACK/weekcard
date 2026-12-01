@@ -1294,6 +1294,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ULONG_PTR token = 0;
     GdiplusStartup(&token, &gsi, nullptr);
     InitCommonControls();
+    // 公共文件对话框内部走 COM，没有初始化的话 GetOpenFileNameW/GetSaveFileNameW
+    // 会直接返回 FALSE，表现为"点了一点反应都没有"
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     initTheme();
     loadState();
 

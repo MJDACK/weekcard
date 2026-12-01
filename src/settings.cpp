@@ -1,4 +1,4 @@
-// 设置窗口：周次切换、事件增删改、导入 .ics、开机自启、导出
+﻿// 设置窗口：周次切换、事件增删改、导入 .ics、开机自启、导出
 #include "settings.h"
 
 #include <windows.h>
@@ -23,6 +23,22 @@ const wchar_t* kEditorCls = L"WeekCardEventEdit";
 const wchar_t* kFontFace = L"Microsoft YaHei UI";
 
 // 老系统没有 GetDpiForWindow，动态取；取不到就退回 LOGPIXELSX
+static void logImport(const std::wstring& msg) {
+    wchar_t dir[MAX_PATH] = L"";
+    if (!SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, dir))) return;
+    std::wstring p = std::wstring(dir) + L"\\WeekCardCpp";
+    CreateDirectoryW(p.c_str(), nullptr);
+    p += L"\\import.log";
+    FILE* f = _wfopen(p.c_str(), L"a, ccs=UTF-8");
+    if (!f) f = _wfopen(p.c_str(), L"a");
+    if (!f) return;
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    fwprintf(f, L"%04d-%02d-%02d %02d:%02d:%02d  %s\n", st.wYear, st.wMonth, st.wDay,
+             st.wHour, st.wMinute, st.wSecond, msg.c_str());
+    fclose(f);
+}
+
 static UINT dpiOf(HWND h) {
     HMODULE u32 = GetModuleHandleW(L"user32.dll");
     typedef UINT(WINAPI * PFN_GetDpiForWindow)(HWND);
@@ -453,7 +469,16 @@ LRESULT CALLBACK SettingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 ofn.lpstrFile = path;
                 ofn.nMaxFile = MAX_PATH;
                 ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-                if (!GetOpenFileNameW(&ofn)) return 0;
+                if (!GetOpenFileNameW(&ofn)) {
+                    DWORD ce = CommDlgExtendedError();
+                    if (ce) {
+                        wchar_t m3[128];
+                        swprintf_s(m3, L"文件对话框打不开（错误码 0x%08X）", (unsigned)ce);
+                        logImport(m3);
+                        MessageBoxW(h, m3, L"导入", MB_ICONERROR);
+                    }
+                    return 0;
+                }
 
                 Week& wk = c->doc.weeks[c->week];
                 int y, mo, d;
@@ -466,12 +491,24 @@ LRESULT CALLBACK SettingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 std::vector<Event> got;
                 int skipped = 0;
                 std::wstring err;
-                if (!parseIcs(toUtf8(path), weekStart, got, skipped, err, force)) {
+                bool parseOk = parseIcs(toUtf8(path), weekStart, got, skipped, err, force);
+                {
+                    wchar_t line[512];
+                    swprintf_s(line, L"import file=%s weekStart=%s ok=%d got=%d skipped=%d err=%s",
+                               path, wk.start.c_str(), (int)parseOk, (int)got.size(), skipped,
+                               err.empty() ? L"-" : err.c_str());
+                    logImport(line);
+                }
+                if (!parseOk) {
                     MessageBoxW(h, err.c_str(), L"解析失败", MB_ICONERROR);
                     return 0;
                 }
                 if (got.empty()) {
-                    MessageBoxW(h, L"这一周没有可导入的事件", L"导入", MB_ICONINFORMATION);
+                    wchar_t m2[256];
+                    swprintf_s(m2, L"在 %s ~ %s 这一周里没找到事件。\n如果 .ics 是别的周的，先在左边切到对应周再导入。",
+                               wk.start.c_str(), daysToDate(weekStart + 6).c_str());
+                    logImport(L"empty week range");
+                    MessageBoxW(h, m2, L"导入", MB_ICONINFORMATION);
                     return 0;
                 }
                 int r = MessageBoxW(h, L"是＝替换本周事件，否＝追加，取消＝不动",
