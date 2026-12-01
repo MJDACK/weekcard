@@ -1,4 +1,4 @@
-# Build WeekCard (C++ / Win32 + GDI+)
+﻿# Build WeekCard (C++ / Win32 + GDI+)
 # 用 MinGW-w64 的 g++；也可以自己换成 MSVC（cl.exe），链接 gdiplus/comctl32/comdlg32/shell32。
 # 用法： powershell -ExecutionPolicy Bypass -File build.ps1
 
@@ -19,7 +19,7 @@ $files = @("main.cpp", "model.cpp", "ics.cpp", "settings.cpp") | ForEach-Object 
 Get-Process WeekCard -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 400
 
-& $gxx -std=c++17 -O2 -municode -mwindows -s -o $out `
+& $gxx -std=c++17 -O2 -municode -mwindows -s -static -static-libgcc -static-libstdc++ -o $out `
     @files `
     -lgdiplus -lcomctl32 -lcomdlg32 -lole32 -luuid -lshell32 -lshlwapi
 if ($LASTEXITCODE -ne 0) { throw "build failed" }

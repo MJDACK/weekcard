@@ -1,4 +1,4 @@
-﻿// 设置窗口：周次切换、事件增删改、导入 .ics、开机自启、导出
+// 设置窗口：周次切换、事件增删改、导入 .ics、开机自启、导出
 #include "settings.h"
 
 #include <windows.h>
@@ -21,6 +21,22 @@ namespace {
 const wchar_t* kCls = L"WeekCardSettings";
 const wchar_t* kEditorCls = L"WeekCardEventEdit";
 const wchar_t* kFontFace = L"Microsoft YaHei UI";
+
+// 老系统没有 GetDpiForWindow，动态取；取不到就退回 LOGPIXELSX
+static UINT dpiOf(HWND h) {
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    typedef UINT(WINAPI * PFN_GetDpiForWindow)(HWND);
+    auto p = u32 ? (PFN_GetDpiForWindow)GetProcAddress(u32, "GetDpiForWindow") : nullptr;
+    if (p) {
+        UINT d = p(h);
+        if (d) return d;
+    }
+    HDC dc = GetDC(h);
+    UINT d = dc ? (UINT)GetDeviceCaps(dc, LOGPIXELSX) : 96;
+    if (dc) ReleaseDC(h, dc);
+    return d ? d : 96;
+}
+
 
 enum {
     ID_WEEK = 1001, ID_LABEL, ID_START, ID_OWNER,
@@ -223,7 +239,7 @@ void runModalEditor(HWND parent, Event& ev, bool& ok) {
     wc.lpszClassName = kEditorCls;
     RegisterClassExW(&wc);
 
-    UINT dpi2 = GetDpiForWindow(parent);
+    UINT dpi2 = dpiOf(parent);
     if (dpi2 == 0) dpi2 = 96;
     HFONT font = CreateFontW(-(int)(14.0 * dpi2 / 96.0 + 0.5), 0, 0, 0, FW_NORMAL, 0,
                              0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
@@ -294,7 +310,7 @@ LRESULT CALLBACK SettingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     Ctx* c = g_ctx;
     switch (m) {
         case WM_CREATE: {
-            UINT dpi = GetDpiForWindow(h);
+            UINT dpi = dpiOf(h);
             if (dpi == 0) dpi = 96;
             int fs = std::max(13, (int)(14.0 * dpi / 96.0 + 0.5));
             c->font = CreateFontW(-fs, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,

@@ -1,4 +1,4 @@
-#define WIN32_LEAN_AND_MEAN
+﻿#define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
@@ -1278,7 +1278,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     HANDLE mutex = CreateMutexA(nullptr, FALSE, mutexName);
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
 
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    // 动态取：老系统（Win7/8）没有这个函数，静态导入会直接启动失败
+    {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        typedef BOOL(WINAPI * PFN_SetCtx)(HANDLE);
+        auto pSet = u32 ? (PFN_SetCtx)GetProcAddress(u32, "SetProcessDpiAwarenessContext")
+                        : nullptr;
+        if (pSet)
+            pSet((HANDLE)-4);  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        else
+            SetProcessDPIAware();
+    }
 
     GdiplusStartupInput gsi;
     ULONG_PTR token = 0;
